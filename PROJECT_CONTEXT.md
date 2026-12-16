@@ -245,7 +245,8 @@ export DJANGO_DEBUG=True DJANGO_SECRET_KEY=dev DB_NAME=... DB_USER=... DB_PASSWO
 python manage.py migrate
 python manage.py create_user --username u --email u@x.com --password '...' --role owner --office algeria --org-name "Demo" --demo
 python manage.py runserver 127.0.0.1:8080       # vite dev proxies /api → 127.0.0.1:8080
-python manage.py test                           # 120 tests (stock: 38) as of 2026-12-16
+python manage.py test                           # 125 tests (stock: 43) as of 2026-12-16
+python manage.py create_trial_account --username X --company "Y"   # client trial login + shoe demo data (docs/trial-account.md)
 
 # Frontend
 pnpm install && pnpm dev                        # http://localhost:3025
