@@ -949,11 +949,13 @@ class ResetDataView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         org = request.user.profile.organization
-        from stock.models import SalesInvoice, SalesInvoiceItem, StockItem, StockMovement
+        from stock.models import (
+            CustomerPayment, SalesInvoice, SalesInvoiceItem, StockCustomer, StockItem, StockMovement,
+        )
 
         models_to_clear = [
-            # Stock ledger first: its rows RESTRICT deletion of items/invoices.
-            StockMovement, SalesInvoiceItem, SalesInvoice, StockItem,
+            # Stock ledger first: its rows RESTRICT deletion of items/invoices/sellers.
+            StockMovement, SalesInvoiceItem, SalesInvoice, CustomerPayment, StockCustomer, StockItem,
             Goods, Agent, Notification, DocumentTemplate, SupplierDocumentTemplate,
             SupplierProduct, PurchaseOrderItem, PurchaseOrder, PriceHistoryEntry,
             SupplierPayment, SupplierAdjustment, SupplierDocument, SupplierCommunication,

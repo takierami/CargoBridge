@@ -12,11 +12,19 @@ from collections import OrderedDict
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from api import services as api_services
 
-from .models import SalesInvoice, SalesInvoiceItem, StockItem, StockMovement
+from .models import (
+    CustomerPayment,
+    SalesInvoice,
+    SalesInvoiceItem,
+    StockCustomer,
+    StockItem,
+    StockMovement,
+)
 
 CENT = Decimal('0.01')
 
@@ -165,7 +173,18 @@ def issue_invoice(*, organization, user, data: dict) -> SalesInvoice:
         if amount_paid < 0 or amount_paid > total:
             raise StockError('Amount paid must be between 0 and the invoice total.')
 
+        customer = data.get('customer')
         customer_name = (data.get('customer_name') or '').strip()
+        customer_phone = (data.get('customer_phone') or '').strip()
+        if customer is not None:
+            # Snapshot the account's details unless the cashier typed something specific.
+            customer_name = customer_name or customer.name
+            customer_phone = customer_phone or customer.phone
+        elif data.get('save_customer') and customer_name:
+            customer = create_customer(
+                organization=organization,
+                data={'name': customer_name, 'phone': customer_phone},
+            )
         if not customer_name:
             raise StockError('Seller / customer name is required.')
 
@@ -173,7 +192,8 @@ def issue_invoice(*, organization, user, data: dict) -> SalesInvoice:
             organization=organization,
             invoice_number=api_services.next_sequence(organization, 'sales_invoice', 'FAC'),
             customer_name=customer_name[:255],
-            customer_phone=(data.get('customer_phone') or '').strip()[:64],
+            customer_phone=customer_phone[:64],
+            customer=customer,
             agent=data.get('agent'),
             invoice_date=data.get('invoice_date') or timezone.localdate(),
             currency=(data.get('currency') or 'DZD')[:8],
@@ -229,3 +249,165 @@ def cancel_invoice(invoice_id, *, organization, user, reason: str = '') -> Sales
             invoice.notes = (invoice.notes + '\n' if invoice.notes else '') + f'[Cancelled] {reason}'
         invoice.save(update_fields=['status', 'cancelled_by', 'cancelled_at', 'notes', 'updated_at'])
         return invoice
+
+
+# ---------------------------------------------------------------------------
+# Sellers (customer accounts)
+#
+#   balance = opening_balance
+#           + Σ total        of ISSUED invoices          (what they bought)
+#           − Σ amount_paid  of ISSUED invoices          (paid at the counter)
+#           − Σ amount       of non-void payments        (paid later, on account)
+#
+# Positive = the seller owes us. Cancelled invoices and voided payments never count.
+# ---------------------------------------------------------------------------
+
+
+def create_customer(*, organization, data: dict) -> StockCustomer:
+    name = (data.get('name') or '').strip()
+    if not name:
+        raise StockError('Seller name is required.')
+    return StockCustomer.objects.create(
+        organization=organization,
+        code=api_services.next_sequence(organization, 'stock_customer', 'CLT'),
+        name=name[:255],
+        phone=(data.get('phone') or '').strip()[:64],
+        city=(data.get('city') or '').strip()[:128],
+        address=data.get('address') or '',
+        notes=data.get('notes') or '',
+        opening_balance=money(data.get('opening_balance')),
+        currency=(data.get('currency') or 'DZD')[:8],
+    )
+
+
+def with_balances(qs):
+    """Annotate a StockCustomer queryset with invoiced/paid/balance in ONE query."""
+    from django.db.models import DecimalField, OuterRef, Subquery, Sum, Value
+    from django.db.models.functions import Coalesce
+
+    dec = DecimalField(max_digits=16, decimal_places=2)
+    zero = Value(Decimal('0.00'), output_field=dec)
+
+    def summed(model_qs, field):
+        sub = (
+            model_qs.filter(customer=OuterRef('pk'))
+            .order_by()
+            .values('customer')
+            .annotate(s=Sum(field))
+            .values('s')
+        )
+        return Coalesce(Subquery(sub, output_field=dec), zero)
+
+    issued = SalesInvoice.objects.filter(status='issued')
+    return qs.annotate(
+        invoiced_total=summed(issued, 'total'),
+        paid_at_sale=summed(issued, 'amount_paid'),
+        payments_total=summed(CustomerPayment.objects.filter(is_void=False), 'amount'),
+    ).annotate(
+        balance=F('opening_balance') + F('invoiced_total') - F('paid_at_sale') - F('payments_total'),
+    )
+
+
+def customer_balance(customer: StockCustomer) -> Decimal:
+    return with_balances(StockCustomer.objects.filter(pk=customer.pk)).get().balance
+
+
+def record_payment(*, organization, customer: StockCustomer, user, data: dict) -> CustomerPayment:
+    amount = money(data.get('amount'))
+    if amount <= 0:
+        raise StockError('Payment amount must be greater than zero.')
+    if customer.is_deleted or customer.organization_id != organization.pk:
+        raise StockError('Seller not found.')
+    with transaction.atomic():
+        return CustomerPayment.objects.create(
+            organization=organization,
+            payment_number=api_services.next_sequence(organization, 'customer_payment', 'RCP'),
+            customer=customer,
+            amount=amount,
+            payment_date=data.get('payment_date') or timezone.localdate(),
+            method=data.get('method') or 'cash',
+            note=(data.get('note') or '')[:255],
+            created_by=user if getattr(user, 'is_authenticated', False) else None,
+        )
+
+
+def void_payment(payment_id, *, organization, user, reason: str = '') -> CustomerPayment:
+    with transaction.atomic():
+        payment = CustomerPayment.objects.select_for_update().get(pk=payment_id, organization=organization)
+        if payment.is_void:
+            raise StockError('This payment is already voided.')
+        payment.is_void = True
+        payment.voided_by = user if getattr(user, 'is_authenticated', False) else None
+        payment.voided_at = timezone.now()
+        payment.void_reason = (reason or '')[:255]
+        payment.save(update_fields=['is_void', 'voided_by', 'voided_at', 'void_reason', 'updated_at'])
+        return payment
+
+
+def soft_delete_customer(customer: StockCustomer, *, user) -> None:
+    if customer_balance(customer) != 0:
+        raise StockError('This seller still has a non-zero balance. Settle it before deleting.')
+    customer.is_deleted = True
+    customer.deleted_by = user if getattr(user, 'is_authenticated', False) else None
+    customer.deleted_at = timezone.now()
+    customer.save(update_fields=['is_deleted', 'deleted_by', 'deleted_at', 'updated_at'])
+
+
+def build_customer_statement(customer: StockCustomer, *, date_from=None, date_to=None) -> dict:
+    """
+    Chronological account statement (كشف حساب) with a running balance.
+    Each issued invoice gives a debit row; cash taken at the counter gives a credit row
+    on the same date; each non-void payment gives a credit row. With date_from, earlier
+    rows are folded into "balance brought forward".
+    """
+    entries = []
+    for inv in customer.invoices.filter(status='issued').prefetch_related('items').order_by('invoice_date', 'created_at'):
+        entries.append({
+            'date': inv.invoice_date, 'sort': inv.created_at, 'type': 'invoice',
+            'reference': inv.invoice_number, 'id': str(inv.pk),
+            'description': '', 'method': '', 'units': sum(i.quantity for i in inv.items.all()),
+            'debit': inv.total, 'credit': Decimal('0.00'),
+        })
+        if inv.amount_paid > 0:
+            entries.append({
+                'date': inv.invoice_date, 'sort': inv.created_at, 'type': 'paid_at_sale',
+                'reference': inv.invoice_number, 'id': str(inv.pk), 'description': '', 'method': '', 'units': 0,
+                'debit': Decimal('0.00'), 'credit': inv.amount_paid,
+            })
+    for pay in customer.payments.filter(is_void=False):
+        entries.append({
+            'date': pay.payment_date, 'sort': pay.created_at, 'type': 'payment',
+            'reference': pay.payment_number, 'id': str(pay.pk),
+            # Method is sent as a code so the client can show it in the user's language.
+            'description': pay.note, 'method': pay.method, 'units': 0,
+            'debit': Decimal('0.00'), 'credit': pay.amount,
+        })
+    entries.sort(key=lambda e: (e['date'], e['sort'], e['type'] != 'invoice'))
+
+    brought_forward = customer.opening_balance
+    rows = []
+    running = customer.opening_balance
+    total_debit = total_credit = Decimal('0.00')
+    for e in entries:
+        if date_to and e['date'] > date_to:
+            continue
+        running += e['debit'] - e['credit']
+        if date_from and e['date'] < date_from:
+            brought_forward = running
+            continue
+        total_debit += e['debit']
+        total_credit += e['credit']
+        rows.append({
+            'date': e['date'].isoformat(), 'type': e['type'], 'reference': e['reference'],
+            'id': e['id'], 'description': e['description'], 'method': e['method'], 'units': e['units'],
+            'debit': str(e['debit']), 'credit': str(e['credit']), 'balance': str(running),
+        })
+    return {
+        'date_from': date_from.isoformat() if date_from else None,
+        'date_to': date_to.isoformat() if date_to else None,
+        'opening_balance': str(brought_forward),
+        'total_debit': str(total_debit),
+        'total_credit': str(total_credit),
+        'closing_balance': str(brought_forward + total_debit - total_credit),
+        'rows': rows,
+    }

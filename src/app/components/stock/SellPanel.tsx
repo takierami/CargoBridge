@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { useAppStore } from '../../../store/appStore'
 import { stockService } from '../../../services/stockService'
 import type { Agent } from '../../../types'
-import type { SalesInvoice, StockItem } from '../../../types/stock'
+import type { SalesInvoice, StockCustomer, StockItem } from '../../../types/stock'
 import { cn } from '../../utils/cn'
 import { INPUT_TOUCH, PRIMARY_CTA } from '../ui/responsive'
 import { fmtMoney, localToday, num } from './format'
@@ -19,18 +19,20 @@ interface Props {
   items: StockItem[]
   agents: Agent[]
   invoices: SalesInvoice[]
+  sellers: StockCustomer[]
   onCreated: (invoice: SalesInvoice) => void
 }
 
 const labelCls = 'block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1'
 
-export function SellPanel({ items, agents, invoices, onCreated }: Props) {
+export function SellPanel({ items, agents, invoices, sellers, onCreated }: Props) {
   const { t } = useAppStore()
   const searchRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [cart, setCart] = useState<CartLine[]>([])
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
+  const [saveAsSeller, setSaveAsSeller] = useState(false)
   const [agentId, setAgentId] = useState('')
   const [discount, setDiscount] = useState('')
   const [paid, setPaid] = useState('')
@@ -42,12 +44,23 @@ export function SellPanel({ items, agents, invoices, onCreated }: Props) {
     [items, q],
   )
 
-  // Remember sellers from previous invoices: name -> latest phone
+  // Walk-in buyers from previous invoices (no account): name -> latest phone
   const knownCustomers = useMemo(() => {
     const map = new Map<string, string>()
-    for (const inv of invoices) if (!map.has(inv.customerName)) map.set(inv.customerName, inv.customerPhone)
+    for (const inv of invoices) if (!inv.customer && !map.has(inv.customerName)) map.set(inv.customerName, inv.customerPhone)
     return map
   }, [invoices])
+
+  // Seller accounts are picked by name, or by code when two sellers share a name.
+  const sellerOptions = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const s of sellers) counts.set(s.name.toLowerCase(), (counts.get(s.name.toLowerCase()) ?? 0) + 1)
+    return sellers.map(s => ({ seller: s, value: counts.get(s.name.toLowerCase())! > 1 ? s.code : s.name }))
+  }, [sellers])
+  const typed = customerName.trim().toLowerCase()
+  const linked = typed
+    ? sellerOptions.find(o => o.value.toLowerCase() === typed || o.seller.code.toLowerCase() === typed)?.seller
+    : undefined
 
   const currency = cart[0]?.item.currency || 'DZD'
   const subtotal = cart.reduce((s, l) => s + l.quantity * num(l.unitPrice), 0)
@@ -93,6 +106,7 @@ export function SellPanel({ items, agents, invoices, onCreated }: Props) {
     setCart([])
     setCustomerName('')
     setCustomerPhone('')
+    setSaveAsSeller(false)
     setAgentId('')
     setDiscount('')
     setPaid('')
@@ -107,8 +121,10 @@ export function SellPanel({ items, agents, invoices, onCreated }: Props) {
     setBusy(true)
     try {
       const invoice = await stockService.createInvoice({
-        customerName: customerName.trim(),
+        customerName: linked ? linked.name : customerName.trim(),
         customerPhone: customerPhone.trim(),
+        customer: linked?.id ?? null,
+        saveCustomer: !linked && saveAsSeller,
         agentId: agentId || null,
         invoiceDate: localToday(),
         currency,
@@ -220,14 +236,38 @@ export function SellPanel({ items, agents, invoices, onCreated }: Props) {
             <label className={labelCls}>{t('stock.seller.name')} *</label>
             <input list="stock-known-customers" value={customerName}
               onChange={e => {
-                setCustomerName(e.target.value)
-                const phone = knownCustomers.get(e.target.value)
+                const v = e.target.value
+                setCustomerName(v)
+                const match = sellerOptions.find(o => o.value.toLowerCase() === v.trim().toLowerCase())?.seller
+                const phone = match ? match.phone : knownCustomers.get(v)
                 if (phone && !customerPhone) setCustomerPhone(phone)
               }}
               className={INPUT_TOUCH} />
             <datalist id="stock-known-customers">
-              {[...knownCustomers.keys()].map(n => <option key={n} value={n} />)}
+              {sellerOptions.map(o => <option key={o.seller.id} value={o.value}>{`${o.seller.code}${o.seller.city ? ` · ${o.seller.city}` : ''}`}</option>)}
+              {[...knownCustomers.keys()].filter(n => !sellerOptions.some(o => o.value === n)).map(n => <option key={`w-${n}`} value={n} />)}
             </datalist>
+            {linked ? (
+              <div className="mt-2 rounded-lg bg-blue-50 p-2.5 text-sm dark:bg-blue-900/20">
+                <p className="flex items-center justify-between gap-2">
+                  <span className="text-blue-800 dark:text-blue-200">{t('stock.sellers.account')} <span className="font-mono" dir="ltr">{linked.code}</span></span>
+                  <span className={cn('font-semibold', num(linked.balance) > 0 ? 'text-red-600' : 'text-green-600')} dir="ltr">
+                    {fmtMoney(linked.balance ?? 0, linked.currency)}
+                  </span>
+                </p>
+                {cart.length > 0 && (
+                  <p className="mt-1 flex justify-between text-xs text-gray-600 dark:text-gray-300">
+                    <span>{t('stock.sellers.afterInvoice')}</span>
+                    <b dir="ltr">{fmtMoney(num(linked.balance) + balance, linked.currency)}</b>
+                  </p>
+                )}
+              </div>
+            ) : typed ? (
+              <label className="mt-2 flex cursor-pointer items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                <input type="checkbox" checked={saveAsSeller} onChange={e => setSaveAsSeller(e.target.checked)} className="h-4 w-4" />
+                {t('stock.sellers.saveAsSeller')}
+              </label>
+            ) : null}
           </div>
           <div>
             <label className={labelCls}>{t('stock.seller.phone')}</label>

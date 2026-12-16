@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import SalesInvoice, SalesInvoiceItem, StockItem, StockMovement
+from .models import CustomerPayment, SalesInvoice, SalesInvoiceItem, StockCustomer, StockItem, StockMovement
 
 
 @admin.register(StockItem)
@@ -38,3 +38,18 @@ class SalesInvoiceAdmin(admin.ModelAdmin):
     search_fields = ('invoice_number', 'customer_name', 'customer_phone')
     inlines = [SalesInvoiceItemInline]
     readonly_fields = ('subtotal', 'total', 'status', 'cancelled_by', 'cancelled_at')
+
+
+@admin.register(StockCustomer)
+class StockCustomerAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'phone', 'city', 'opening_balance', 'organization', 'is_deleted')
+    list_filter = ('organization', 'is_deleted')
+    search_fields = ('code', 'name', 'phone')
+
+
+@admin.register(CustomerPayment)
+class CustomerPaymentAdmin(admin.ModelAdmin):
+    list_display = ('payment_number', 'payment_date', 'customer', 'amount', 'method', 'is_void', 'organization')
+    list_filter = ('organization', 'method', 'is_void')
+    search_fields = ('payment_number', 'customer__name')
+    readonly_fields = ('amount', 'customer', 'is_void', 'voided_by', 'voided_at')

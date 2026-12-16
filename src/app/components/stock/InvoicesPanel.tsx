@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Ban, FileText, Printer, Search, Wallet } from 'lucide-react'
+import { Ban, BookUser, FileText, Printer, Search, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAppStore } from '../../../store/appStore'
 import { stockService } from '../../../services/stockService'
@@ -14,10 +14,12 @@ interface Props {
   agents: Agent[]
   initialAgentId?: string
   onPrint: (invoice: SalesInvoice) => void
+  /** Opens the seller account statement (for invoices linked to a seller). */
+  onOpenSeller: (customerId: string) => void
   onChanged: () => Promise<void>
 }
 
-export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrint, onChanged }: Props) {
+export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrint, onOpenSeller, onChanged }: Props) {
   const { t } = useAppStore()
   const [search, setSearch] = useState('')
   const [agentFilter, setAgentFilter] = useState(initialAgentId)
@@ -28,7 +30,7 @@ export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrin
     return invoices.filter(inv =>
       (agentFilter === 'all' || (agentFilter === 'none' ? !inv.agentId : inv.agentId === agentFilter)) &&
       (statusFilter === 'all' || inv.status === statusFilter) &&
-      (!q || [inv.invoiceNumber, inv.customerName, inv.customerPhone].some(v => (v || '').toLowerCase().includes(q))),
+      (!q || [inv.invoiceNumber, inv.customerName, inv.customerPhone, inv.customerCode].some(v => (v || '').toLowerCase().includes(q))),
     )
   }, [invoices, search, agentFilter, statusFilter])
 
@@ -36,7 +38,8 @@ export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrin
     const issued = filtered.filter(i => i.status === 'issued')
     return {
       total: issued.reduce((s, i) => s + num(i.total), 0),
-      due: issued.reduce((s, i) => s + num(i.balanceDue), 0),
+      // Seller-account invoices are settled on the account (see Sellers tab), so only walk-in dues add up here.
+      due: issued.filter(i => !i.customer).reduce((s, i) => s + num(i.balanceDue), 0),
       currency: issued[0]?.currency || 'DZD',
     }
   }, [filtered])
@@ -102,6 +105,7 @@ export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrin
           {filtered.map(inv => {
             const cancelled = inv.status === 'cancelled'
             const due = num(inv.balanceDue)
+            const onAccount = !!inv.customer
             return (
               <li key={inv.id} className={cn('flex flex-wrap items-center gap-3 rounded-2xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800', cancelled && 'opacity-60')}>
                 <div className="min-w-0 flex-1 basis-48">
@@ -112,7 +116,15 @@ export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrin
                       {t(`stock.invoices.statuses.${inv.status}`)}
                     </span>
                   </p>
-                  <p className="truncate text-sm text-gray-700 dark:text-gray-300">{inv.customerName}{inv.customerPhone ? ` · ${inv.customerPhone}` : ''}</p>
+                  <p className="flex min-w-0 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                    <span className="truncate">{inv.customerName}{inv.customerPhone ? ` · ${inv.customerPhone}` : ''}</span>
+                    {onAccount && (
+                      <button type="button" onClick={() => onOpenSeller(inv.customer!)} title={t('stock.sellers.statement')}
+                        className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[11px] text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-900/30 dark:text-indigo-200" dir="ltr">
+                        {inv.customerCode}
+                      </button>
+                    )}
+                  </p>
                   <p className="truncate text-xs text-gray-500">
                     {fmtDate(inv.invoiceDate)} · {inv.items.reduce((s, l) => s + l.quantity, 0)} u.
                     {inv.agentName ? ` · ${t('stock.invoices.agent')}: ${inv.agentName}` : ''}
@@ -120,7 +132,7 @@ export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrin
                 </div>
                 <div className="text-end">
                   <p className={cn('font-bold text-gray-900 dark:text-white', cancelled && 'line-through')}>{fmtMoney(inv.total, inv.currency)}</p>
-                  {!cancelled && due > 0 && <p className="text-xs font-medium text-amber-600">{t('stock.balance')}: {fmtMoney(due, inv.currency)}</p>}
+                  {!cancelled && !onAccount && due > 0 && <p className="text-xs font-medium text-amber-600">{t('stock.balance')}: {fmtMoney(due, inv.currency)}</p>}
                 </div>
                 <div className="flex gap-1">
                   <button type="button" onClick={() => onPrint(inv)} title={t('stock.invoices.print')}
@@ -129,10 +141,17 @@ export function InvoicesPanel({ invoices, agents, initialAgentId = 'all', onPrin
                   </button>
                   {!cancelled && (
                     <>
-                      <button type="button" onClick={() => void recordPayment(inv)} title={t('stock.invoices.recordPayment')}
-                        className="min-h-10 rounded-lg px-2.5 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/20">
-                        <Wallet className="h-4 w-4" />
-                      </button>
+                      {onAccount ? (
+                        <button type="button" onClick={() => onOpenSeller(inv.customer!)} title={t('stock.sellers.statement')}
+                          className="min-h-10 rounded-lg px-2.5 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/20">
+                          <BookUser className="h-4 w-4" />
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => void recordPayment(inv)} title={t('stock.invoices.recordPayment')}
+                          className="min-h-10 rounded-lg px-2.5 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/20">
+                          <Wallet className="h-4 w-4" />
+                        </button>
+                      )}
                       <button type="button" onClick={() => void cancel(inv)} title={t('stock.invoices.cancel')}
                         className="min-h-10 rounded-lg px-2.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20">
                         <Ban className="h-4 w-4" />

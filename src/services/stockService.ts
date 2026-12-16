@@ -1,8 +1,13 @@
 import { api } from '../lib/apiClient'
 import type {
+  CustomerPayment,
+  CustomerStatement,
+  PaymentMethod,
   SalesInvoice,
   SalesInvoiceInput,
   StockAdjustMode,
+  StockCustomer,
+  StockCustomerInput,
   StockItem,
   StockItemInput,
   StockMovement,
@@ -76,5 +81,43 @@ export const stockService = {
 
   cancelInvoice(id: string, reason = ''): Promise<SalesInvoice> {
     return api.post<SalesInvoice>(`/sales-invoices/${id}/cancel/`, { reason })
+  },
+
+  listCustomers(): Promise<StockCustomer[]> {
+    return getAllPages<StockCustomer>('/stock-customers/')
+  },
+
+  createCustomer(data: StockCustomerInput): Promise<StockCustomer> {
+    return api.post<StockCustomer>('/stock-customers/', data)
+  },
+
+  updateCustomer(id: string, data: Partial<StockCustomerInput>): Promise<StockCustomer> {
+    return api.patch<StockCustomer>(`/stock-customers/${id}/`, data)
+  },
+
+  deleteCustomer(id: string): Promise<void> {
+    return api.delete(`/stock-customers/${id}/`)
+  },
+
+  statement(id: string, from?: string, to?: string): Promise<CustomerStatement> {
+    const q = new URLSearchParams()
+    if (from) q.set('from', from)
+    if (to) q.set('to', to)
+    const qs = q.toString()
+    return api.get<CustomerStatement>(`/stock-customers/${id}/statement/${qs ? `?${qs}` : ''}`)
+  },
+
+  recordPayment(data: {
+    customer: string
+    amount: number
+    paymentDate: string
+    method: PaymentMethod
+    note?: string
+  }): Promise<CustomerPayment> {
+    return api.post<CustomerPayment>('/customer-payments/', data)
+  },
+
+  voidPayment(id: string, reason = ''): Promise<CustomerPayment> {
+    return api.post<CustomerPayment>(`/customer-payments/${id}/void/`, { reason })
   },
 }

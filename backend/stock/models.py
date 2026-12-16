@@ -95,6 +95,75 @@ class StockMovement(OrgModel):
         indexes = [models.Index(fields=['organization', 'item', '-created_at'])]
 
 
+class StockCustomer(OrgModel):
+    """A seller / reseller who buys from us on account. Balance is derived, never stored."""
+
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=255)
+    phone = models.CharField(max_length=64, blank=True, default='')
+    city = models.CharField(max_length=128, blank=True, default='')
+    address = models.TextField(blank=True, default='')
+    notes = models.TextField(blank=True, default='')
+    # Debt that existed before the seller was entered in the system (+ owes us, - we owe them).
+    opening_balance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    currency = models.CharField(max_length=8, default='DZD')
+    is_deleted = models.BooleanField(default=False)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='deleted_stock_customers',
+    )
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'code'], name='uniq_stock_customer_org_code',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.code} — {self.name}'
+
+
+class CustomerPayment(OrgModel):
+    """Money received on a seller's account (not tied to one invoice). Voided, never deleted."""
+
+    METHOD_CHOICES = [
+        ('cash', 'Cash'),
+        ('transfer', 'Bank transfer'),
+        ('cheque', 'Cheque'),
+        ('other', 'Other'),
+    ]
+
+    payment_number = models.CharField(max_length=32)
+    customer = models.ForeignKey(StockCustomer, on_delete=models.RESTRICT, related_name='payments')
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    payment_date = models.DateField()
+    method = models.CharField(max_length=16, choices=METHOD_CHOICES, default='cash')
+    note = models.CharField(max_length=255, blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='customer_payments_created',
+    )
+    is_void = models.BooleanField(default=False)
+    voided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='customer_payments_voided',
+    )
+    voided_at = models.DateTimeField(null=True, blank=True)
+    void_reason = models.CharField(max_length=255, blank=True, default='')
+
+    class Meta:
+        ordering = ['-payment_date', '-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'payment_number'], name='uniq_customer_payment_org_number',
+            ),
+            models.CheckConstraint(check=models.Q(amount__gt=0), name='customer_payment_amount_positive'),
+        ]
+
+
 class SalesInvoice(OrgModel):
     STATUS_CHOICES = [
         ('issued', 'Issued'),
@@ -104,6 +173,10 @@ class SalesInvoice(OrgModel):
     invoice_number = models.CharField(max_length=32)
     customer_name = models.CharField(max_length=255)
     customer_phone = models.CharField(max_length=64, blank=True, default='')
+    # Optional: invoices for walk-in buyers have no customer account.
+    customer = models.ForeignKey(
+        StockCustomer, null=True, blank=True, on_delete=models.RESTRICT, related_name='invoices',
+    )
     agent = models.ForeignKey(
         'api.Agent', null=True, blank=True, on_delete=models.SET_NULL, related_name='sales_invoices',
     )

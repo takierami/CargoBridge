@@ -68,6 +68,9 @@ export interface SalesInvoice {
   invoiceNumber: string
   customerName: string
   customerPhone: string
+  /** Seller account id (FK `customer`); null for walk-in buyers. */
+  customer: string | null
+  customerCode: string
   agentId: string | null
   agentName: string
   invoiceDate: string
@@ -84,8 +87,12 @@ export interface SalesInvoice {
 }
 
 export interface SalesInvoiceInput {
-  customerName: string
+  customerName?: string
   customerPhone?: string
+  /** Existing seller account id. */
+  customer?: string | null
+  /** Create a seller account from customerName/customerPhone in the same transaction. */
+  saveCustomer?: boolean
   agentId?: string | null
   invoiceDate?: string
   currency?: string
@@ -93,4 +100,76 @@ export interface SalesInvoiceInput {
   amountPaid?: number
   notes?: string
   lines: { itemId: string; quantity: number; unitPrice?: number }[]
+}
+
+export type PaymentMethod = 'cash' | 'transfer' | 'cheque' | 'other'
+
+/** A seller (reseller) account. Money fields are decimal strings; balance > 0 = owes us. */
+export interface StockCustomer {
+  id: string
+  code: string
+  name: string
+  phone: string
+  city: string
+  address: string
+  notes: string
+  openingBalance: string
+  currency: string
+  balance: string | null
+  invoicedTotal: string | null
+  paidTotal: string | null
+  lastInvoiceDate: string | null
+  createdAt: string
+}
+
+export interface StockCustomerInput {
+  name: string
+  phone?: string
+  city?: string
+  address?: string
+  notes?: string
+  openingBalance?: string | number
+}
+
+export interface CustomerPayment {
+  id: string
+  paymentNumber: string
+  customer: string
+  customerName: string
+  amount: string
+  paymentDate: string
+  method: PaymentMethod
+  note: string
+  isVoid: boolean
+  voidReason: string
+  createdAt: string
+}
+
+export type StatementRowType = 'invoice' | 'paid_at_sale' | 'payment'
+
+export interface StatementRow {
+  date: string
+  type: StatementRowType
+  reference: string
+  id: string
+  /** Payment note (payments only). */
+  description: string
+  /** Payment method code (payments only, '' otherwise). */
+  method: PaymentMethod | ''
+  /** Units sold (invoice rows only). */
+  units: number
+  debit: string
+  credit: string
+  balance: string
+}
+
+export interface CustomerStatement {
+  customer: StockCustomer
+  dateFrom: string | null
+  dateTo: string | null
+  openingBalance: string
+  totalDebit: string
+  totalCredit: string
+  closingBalance: string
+  rows: StatementRow[]
 }

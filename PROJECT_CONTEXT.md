@@ -135,15 +135,18 @@ src/
 
 **Client scenario**: a shop holds about 300 shoe models. The owner opens the app, types or scans a product
 code, adds it to an invoice for a reseller, optionally links an agent, prints the facture,
-and later records payments or follows each agent's invoices.
+and later records payments or follows each agent's invoices. Regular resellers ("sellers") have an
+**account**: the owner sees what each one owes, takes payments on the account and prints a statement.
 
 ### Data model
 | Model | Purpose | Key rules |
 |---|---|---|
 | `StockItem` | product, identified by `code` (unique per org among non-deleted, stored UPPERCASE) | `quantity` is a **cached balance**, read-only through the API; DB check `quantity >= 0`; soft-delete |
 | `StockMovement` | append-only ledger: `in`, `out`, `adjust` (physical count), `sale`, `return` | signed `quantity`, `balance_after`, optional `invoice`; **invariant: item.quantity == Σ movements** |
-| `SalesInvoice` | facture `FAC-YYYY-NNNN` | customer name/phone, optional `agent` FK (SET_NULL), subtotal/discount/total/amount_paid, `issued`/`cancelled` |
+| `SalesInvoice` | facture `FAC-YYYY-NNNN` | customer name/phone (snapshot), optional `customer` FK (seller account, RESTRICT), optional `agent` FK (SET_NULL), subtotal/discount/total/amount_paid, `issued`/`cancelled` |
 | `SalesInvoiceItem` | invoice line | `code`/`name` **snapshotted** so reprints never change |
+| `StockCustomer` | seller account `CLT-YYYY-NNNN` | name, phone, city, address, notes, `opening_balance` (debt from before the app, **fixed after creation**), soft-delete |
+| `CustomerPayment` | money received on an account, `RCP-YYYY-NNNN` | `amount > 0` (DB check), date, method `cash/transfer/cheque/other`, note; **never edited or deleted, only voided** (`is_void`, who/when/why) |
 
 FKs from the ledger and lines to items/invoices use `RESTRICT`: you cannot hard-delete a product with
 history, but deleting a whole organization (cascade) works. A regression test covers this.
@@ -159,6 +162,22 @@ history, but deleting a whole organization (cascade) works. A regression test co
 - `cancel_invoice`: returns every unit (`return` movements); a second cancel is rejected (no double restock).
 - `adjust_stock(mode)`: `in` (+n), `out` (−n), `set` (physical count; the delta is computed).
 
+**Seller accounts** (also in `services.py`):
+- **Balance = opening_balance + Σ total(issued invoices) − Σ amount_paid(issued invoices) − Σ amount(non-void payments).**
+  Positive = the seller owes us, negative = credit (they paid ahead). Cancelled invoices and void payments
+  are ignored. It is always computed by the DB (`with_balances()` subqueries), never stored and never
+  trusted from the client.
+- Payments are **account-level lump sums**, not allocated to invoices. That is why the UI hides the
+  per-invoice "record payment" button for invoices on an account and links to the statement instead.
+- `issue_invoice` accepts `customer` (existing account; name/phone are snapshotted from it when blank) or
+  `save_customer=true` (creates the account from name/phone **inside the same transaction**, so a
+  rejected invoice never leaves an orphan seller). The seller cannot be changed after issue.
+- A seller can be deleted (soft) only when the balance is exactly 0.
+- `build_customer_statement(from, to)`: rows sorted by (date, created_at, invoice before its paid-at-sale
+  row). Invoice = debit; amount paid at the counter = its own credit row; payment = credit. Each row has
+  a running balance. With a period, earlier rows fold into "brought forward". Rows carry `method` and
+  `units` as data so the client translates them. `closing_balance` with no period == the account balance (tested).
+
 ### API
 | Method & path | Purpose |
 |---|---|
@@ -171,21 +190,38 @@ history, but deleting a whole organization (cascade) works. A regression test co
 | `GET/POST /api/sales-invoices/` | list (`?agent=`, `?status=`, `?q=`) / issue `{customer_name, customer_phone, agent, invoice_date, currency, discount, amount_paid, notes, lines:[{item_id, quantity, unit_price?}]}` |
 | `PATCH /api/sales-invoices/{id}/` | contact / agent / notes / amount_paid only |
 | `POST /api/sales-invoices/{id}/cancel/` | `{reason}`, restocks |
+| `GET/POST /api/stock-customers/` | list with `balance`, `invoiced_total`, `paid_total`, `last_invoice_date` (`?q=` name/phone/city/code, `?owing=1`) / create |
+| `GET/PATCH/DELETE /api/stock-customers/{id}/` | detail / edit contact (not `opening_balance`) / soft-delete (400 unless balance is 0) |
+| `GET /api/stock-customers/{id}/statement/?from=&to=` | statement (YYYY-MM-DD, 400 on a bad date) |
+| `GET/POST /api/customer-payments/` | list (`?customer=`) / record `{customer, amount, payment_date?, method, note}`; no PATCH/DELETE (405) |
+| `POST /api/customer-payments/{id}/void/` | `{reason}`; a second void is rejected |
+
+`sales-invoices` also accepts `?customer=<id>`, and issue accepts `customer` / `save_customer`.
 
 ### UI (`/stock`, sidebar "Stock & Factures")
-Three tabs, state in the URL (`?tab=sell|products|invoices&agent=<id>`):
+Four tabs, state in the URL (`?tab=sell|sellers|products|invoices&agent=<id>&customer=<id>`):
 - **Sell**: autofocused search. Type or scan a code and press Enter to add it (again = +1). The dropdown
   shows stock and price; out-of-stock and unknown codes are refused, and the text is selected so the next
-  scan replaces it. Lines have qty steppers and editable prices. The seller name autocompletes from past
-  invoices (and fills the phone). Optional agent, discount, paid. "Create & print" issues the invoice and
-  opens the printable facture.
+  scan replaces it. Lines have qty steppers and editable prices. The seller name autocompletes from seller
+  accounts (by code when two share a name) and past walk-ins. A matching account is linked automatically:
+  the phone fills in, and a box shows the current balance and the balance after this invoice. Otherwise
+  the buyer is a walk-in, with a "save as seller" checkbox. Optional agent, discount, paid. "Create &
+  print" issues the invoice and opens the printable facture.
+- **Sellers** (`SellersPanel`): search, "owing only" filter, biggest debts first, total owed. Each row shows the
+  balance (red owes / blue credit / green settled), invoiced, paid, last purchase. Actions: statement,
+  record payment (prefilled with the balance, shows the balance after), edit, delete (blocked unless 0).
+  The statement dialog has All / This month / custom dates, brought-forward, totals, closing balance,
+  void on payment rows, record payment and **print** (`printStatement.ts`, all text escaped).
+  `?customer=<id>` opens that seller's statement, then the param is cleared from the URL.
 - **Products**: search, low-stock filter, add/edit/delete, and a "Movement" dialog (in/out/count + history).
-- **Invoices**: search, filter by agent/status, totals and outstanding, print, record a payment, cancel.
+- **Invoices**: search, filter by agent/status, totals and outstanding (walk-ins only), print, cancel.
+  Walk-in invoices get "record payment"; invoices on an account show the seller code, which opens the statement.
 - The Agent profile has an **Invoices** button → `/stock?tab=invoices&agent=<id>`.
-- Stats header: products, units, low stock, today's sales.
+- Stats header: products, units, low stock, today's sales, **owed by sellers** (click → Sellers tab).
+  On phones, tabs stack icon over label and stat values wrap rather than truncate (no cut-off money).
 
 Known simplifications (possible next steps): one currency per invoice (taken from the first line);
-size/colour variants are separate codes; no saved Customer entity (names are remembered from invoices);
+size/colour variants are separate codes; payments are not allocated to specific invoices (account-level);
 no partial-return flow (cancel + re-issue instead); the stock page loads its data itself, not via `/bootstrap/`.
 
 ---
@@ -209,7 +245,7 @@ export DJANGO_DEBUG=True DJANGO_SECRET_KEY=dev DB_NAME=... DB_USER=... DB_PASSWO
 python manage.py migrate
 python manage.py create_user --username u --email u@x.com --password '...' --role owner --office algeria --org-name "Demo" --demo
 python manage.py runserver 127.0.0.1:8080       # vite dev proxies /api → 127.0.0.1:8080
-python manage.py test                           # 105 tests (stock: 23) as of 2026-12-16
+python manage.py test                           # 120 tests (stock: 38) as of 2026-12-16
 
 # Frontend
 pnpm install && pnpm dev                        # http://localhost:3025
