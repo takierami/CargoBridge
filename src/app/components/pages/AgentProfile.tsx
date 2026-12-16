@@ -76,6 +76,13 @@ export function AgentProfile() {
           <ArrowLeft className="w-4 h-4" />
         </button>
         <h1 className="text-lg font-bold text-gray-900 dark:text-white sm:text-xl flex-1">{t('agents.profile')}</h1>
+        <button
+          onClick={() => navigate(`/stock?tab=invoices&agent=${agent.id}`)}
+          className="flex items-center gap-1.5 px-3 py-2 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-200 border border-blue-200 dark:border-blue-800 rounded-lg text-sm font-medium"
+        >
+          <FileText className="w-4 h-4" />
+          {t('stock.tabs.invoices')}
+        </button>
         {isOrgAdmin(role) && (
           <button
             onClick={() => setShowEdit(true)}

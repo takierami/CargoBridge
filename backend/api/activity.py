@@ -109,6 +109,7 @@ def related_url_for(module: str, entity_type: str, entity_id) -> str:
         ('templates', 'template'): '/settings/templates',
         ('templates', 'supplier_template'): '/suppliers',
         ('tasks', 'task'): f'/suppliers/tasks/{eid}',
+        ('stock', 'stock'): '/stock',
         ('calculator', 'conversion'): '/calculator',
         ('calculator', 'calculator_record'): '/calculator',
     }
@@ -133,6 +134,7 @@ MODULE_ENTITY_TYPE = {
     'templates': 'template',
     'documents': 'document',
     'tasks': 'task',
+    'stock': 'stock',
     'calculator': 'conversion',
     'notifications': 'notification',
     'settings': 'settings',
