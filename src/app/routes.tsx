@@ -43,6 +43,9 @@ const Analytics = lazy(() =>
 const Performance = lazy(() =>
   import('./components/pages/Performance').then(m => ({ default: m.Performance })),
 )
+const StockPage = lazy(() =>
+  import('./components/pages/Stock').then(m => ({ default: m.Stock })),
+)
 const HistoryPage = lazy(() =>
   import('./components/pages/History').then(m => ({ default: m.History })),
 )
@@ -86,6 +89,13 @@ function LazyPerformance() {
   return (
     <LazyPage>
       <Performance />
+    </LazyPage>
+  )
+}
+function LazyStock() {
+  return (
+    <LazyPage>
+      <StockPage />
     </LazyPage>
   )
 }
@@ -148,6 +158,7 @@ export const router = createBrowserRouter([
           { path: 'suppliers/tasks/:id', Component: Tasks },
           { path: 'suppliers/analytics', Component: LazyAnalytics },
           { path: 'suppliers/:id/performance', Component: LazyPerformance },
+          { path: 'stock', Component: LazyStock },
           { path: 'agents', Component: Agents },
           { path: 'agents/:id', Component: AgentProfile },
           { path: 'scanner', Component: Scanner },

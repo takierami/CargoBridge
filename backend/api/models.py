@@ -826,6 +826,7 @@ class BusinessActivityEvent(models.Model):
         ('templates', 'Templates'),
         ('documents', 'Documents'),
         ('tasks', 'Tasks'),
+        ('stock', 'Stock & Sales'),
         ('auth', 'Authentication'),
         ('settings', 'Settings'),
         ('notifications', 'Notifications'),

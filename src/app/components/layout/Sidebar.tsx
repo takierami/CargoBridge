@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { NavLink } from 'react-router'
 import {
   LayoutDashboard, Package, Users, ScanLine, Calculator,
-  Settings, X, ChevronLeft, ChevronRight, Truck, History,
+  Settings, X, ChevronLeft, ChevronRight, Truck, History, Boxes,
 } from 'lucide-react'
 import { useAppStore } from '../../../store/appStore'
 import { cn } from '../../utils/cn'
@@ -27,6 +27,7 @@ export function Sidebar() {
     { to: '/dashboard', icon: LayoutDashboard, label: t('nav.dashboard'), end: true },
     { to: '/goods', icon: Package, label: t('nav.goods') },
     { to: '/suppliers', icon: Truck, label: t('nav.suppliers') },
+    { to: '/stock', icon: Boxes, label: t('nav.stock') },
     { to: '/agents', icon: Users, label: t('nav.agents') },
     { to: '/scanner', icon: ScanLine, label: t('nav.scanner') },
     { to: '/calculator', icon: Calculator, label: t('nav.calculator') },
